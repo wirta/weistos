@@ -14,10 +14,10 @@ The previous build passed 12 Rust tests, formatting, strict Clippy and the execu
 
 Windows checks covered restored and maximized entry, repeated transitions, the exit button and Esc. On a 2256 × 1504 display the drawing reached the last row with matching side margins. Checking the reported window size alone missed stale pixels in earlier builds.
 
-The final build was not verified on other GPUs, multiple monitors or non-Windows systems. The updated dependency notice source was checked, but the complete release ZIP workflow was not rerun. No tests were run during handoff.
+The final build was not verified on other GPUs, multiple monitors or non-Windows systems. No tests were run during handoff.
 
 ## Resume point
 
 Start the next requested task from `main`. See [architecture](../architecture.md) for the rendering and input contracts. If fullscreen regresses, start at `Studio::toggle_fullscreen` and `Studio::workspace`, then compare the actual bottom row after repeated entry from each window state.
 
-The published v0.1.0 release predates these editor changes. This handoff covers a source push only. If a new release is requested, start at step 1 of the [release checklist](../releasing.md) with a new version.
+The editor changes are included in [Weistos v0.2.0](https://github.com/wirta/weistos/releases/tag/v0.2.0). For future releases, start at step 1 of the [release checklist](../releasing.md) with a new version.
