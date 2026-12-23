@@ -12,7 +12,8 @@ Weistos is a Rust 2024 desktop vector editor. Its core interaction is aiming a s
 | --- | --- |
 | Mouse, keys, zoom, snap | `Studio::pointer`, `keys`, `canvas` in src/main.rs |
 | Tools and previews | `Tool`, `Action`, `Drag`, `Studio::apply`, `finish` |
-| Colors, layers, layout, dialogs | `Studio::panel`, `tools`, `top`, `update` |
+| Colors, layers, layout, icons | `Studio::workspace`, `tools`, `panel`, `top`, `status`, `glyph` in src/interface.rs |
+| Project and canvas dialogs | `Studio::update`, `open`, `save` in src/main.rs |
 | Selection and clipboard | `Studio::copy`, `delete`, `paste`, `moved`, `Layer::copy`, `transform` |
 | Drawing, erasing, fill boundaries | `line`, `Layer::paint`, `Art::enclosed`, `shade` in src/art.rs |
 | Persistence, export | `Studio::open`, `save`, `Art::valid`, `raster`, `svg` |

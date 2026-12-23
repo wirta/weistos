@@ -4,24 +4,24 @@ use art::*;
 use eframe::egui::{self as eg, *};
 use std::{fs, path::PathBuf};
 
-const MINT: Color32 = Color32::from_rgb(112, 229, 190);
-const PANEL: Color32 = Color32::from_rgb(32, 35, 42);
-const DIM: Color32 = Color32::from_rgb(160, 170, 186);
-const DARK: Color32 = Color32::from_rgb(20, 22, 27);
+mod interface;
+use interface::{ACCENT, DARK};
 
 fn main() -> eframe::Result {
     let mut icon = Art::new([64, 64]);
     icon.layer()
-        .paint(rect([0., 0.], [64., 64.]), Some([32, 35, 42]), false);
+        .paint(rect([0., 0.], [64., 64.]), Some([16, 17, 18]), false);
     for (x, y) in [(9., 24.), (25., 16.), (41., 10.)] {
         icon.layer().paint(
             line([x, 51.], [x + 14., y], 8.),
-            Some([112, 229, 190]),
+            Some([242, 243, 244]),
             true,
         );
     }
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
+            .with_decorations(false)
+            .with_resizable(true)
             .with_icon(IconData {
                 rgba: icon.raster([64, 64], 1., [0., 0.]).take(),
                 width: 64,
@@ -31,19 +31,31 @@ fn main() -> eframe::Result {
             .with_min_inner_size([860., 600.]),
         ..Default::default()
     };
+    // Prefer DX12 on Windows. The other presentation paths can leave the old
+    // window footprint visible after switching a borderless window to fullscreen.
+    if cfg!(target_os = "windows")
+        && let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
+    {
+        setup.native_adapter_selector = Some(std::sync::Arc::new(|adapters, surface| {
+            adapters
+                .iter()
+                .filter(|a| surface.is_none_or(|s| a.is_surface_supported(s)))
+                .min_by_key(|a| {
+                    let info = a.get_info();
+                    (
+                        info.device_type == eframe::wgpu::DeviceType::Cpu,
+                        info.backend != eframe::wgpu::Backend::Dx12,
+                    )
+                })
+                .cloned()
+                .ok_or_else(|| "No compatible display adapter".to_owned())
+        }));
+    }
     eframe::run_native(
         "Weistos",
         options,
         Box::new(|cc| {
-            cc.egui_ctx.style_mut(|s| {
-                s.visuals = Visuals::dark();
-                s.visuals.panel_fill = PANEL;
-                s.visuals.selection.bg_fill = Color32::from_rgb(40, 84, 76);
-                s.visuals.widgets.inactive.bg_fill = Color32::from_rgb(49, 54, 64);
-                s.spacing.button_padding = vec2(10., 7.);
-                s.spacing.item_spacing = vec2(6., 7.);
-                s.spacing.interact_size.y = 26.;
-            });
+            interface::style(&cc.egui_ctx);
             cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
             Ok(Box::new(Studio::new()))
         }),
@@ -89,6 +101,13 @@ enum CanvasDialog {
     New,
     Resize,
 }
+struct WindowedView {
+    maximized: bool,
+    fit: bool,
+    zoom: f32,
+    pan: Vec2,
+}
+
 struct Studio {
     art: Art,
     undo: Vec<Art>,
@@ -102,6 +121,9 @@ struct Studio {
     pan: Vec2,
     fit: bool,
     grid: bool,
+    collapsed: bool,
+    windowed: Option<WindowedView>,
+    redraws: u8,
     drag: Option<Drag>,
     selection: Option<Rect>,
     clipboard: Option<(Rect, Vec<Mark>)>,
@@ -127,6 +149,9 @@ impl Studio {
             pan: Vec2::ZERO,
             fit: true,
             grid: false,
+            collapsed: false,
+            windowed: None,
+            redraws: 0,
             drag: None,
             selection: None,
             clipboard: None,
@@ -197,6 +222,9 @@ impl Studio {
                 == rfd::MessageDialogResult::Yes
     }
     fn reset(&mut self, a: Art, path: Option<PathBuf>) {
+        if let Some(view) = &mut self.windowed {
+            view.fit = true;
+        }
         self.art = a;
         self.path = path;
         self.dirty = false;
@@ -314,11 +342,62 @@ impl Studio {
             self.selection = Some(r.translate(d));
         }
     }
+    fn toggle_fullscreen(&mut self, ctx: &Context) {
+        self.cancel();
+        if let Some(old) = self.windowed.take() {
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+            if old.maximized {
+                ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
+            }
+            self.zoom = old.zoom;
+            self.pan = old.pan;
+            self.fit = old.fit;
+        } else {
+            let maximized = ctx.input(|i| i.viewport().maximized == Some(true));
+            self.windowed = Some(WindowedView {
+                maximized,
+                fit: self.fit,
+                zoom: self.zoom,
+                pan: self.pan,
+            });
+            // Windows clamps maximized borderless windows to the monitor work area.
+            if maximized {
+                ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+            }
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
+            self.fit = true;
+        }
+        // Present the resized surface through all buffered frames, even when idle.
+        self.redraws = 6;
+        ctx.request_repaint();
+    }
+
     fn keys(&mut self, ctx: &Context) {
+        if self.windowed.is_some() && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.dimensions = None;
+            self.toggle_fullscreen(ctx);
+            return;
+        }
         if ctx.wants_keyboard_input() || self.dimensions.is_some() {
             return;
         }
         let key = |k| ctx.input(|i| i.key_pressed(k));
+        if ctx.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    Event::Key {
+                        key: Key::F11,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    }
+                )
+            })
+        }) {
+            self.toggle_fullscreen(ctx);
+            return;
+        }
         if key(Key::Escape) {
             self.cancel();
             self.message.clear()
@@ -339,6 +418,9 @@ impl Studio {
             }
             if key(Key::S) {
                 self.save("weistos", m.shift)
+            }
+            if key(Key::B) {
+                self.collapsed = !self.collapsed;
             }
             if key(Key::N) {
                 self.dimensions = Some((CanvasDialog::New, self.art.size))
@@ -439,11 +521,11 @@ impl Studio {
 
     fn pointer(&mut self, ui: &Ui, view: Rect, hover: bool) -> Rect {
         if self.fit {
-            self.zoom = ((view.size() - Vec2::splat(72.)) / self.size())
+            let margin = if self.windowed.is_some() { 0. } else { 72. };
+            self.zoom = ((view.size() - Vec2::splat(margin)) / self.size())
                 .min_elem()
-                .clamp(0.01, 32.);
+                .max(0.01);
             self.pan = Vec2::ZERO;
-            self.fit = false;
         }
         let ctx = ui.ctx();
         let pointer = ctx.pointer_hover_pos().unwrap_or(view.center());
@@ -462,6 +544,7 @@ impl Studio {
                         _ => delta.y,
                     };
                     if modifiers.command {
+                        self.fit = false;
                         let prev = self.zoom;
                         self.zoom = (prev * 1.16_f32.powf(steps)).clamp(0.01, 64.);
                         self.pan += (pointer - view.center() - self.pan) * (1. - self.zoom / prev);
@@ -505,6 +588,7 @@ impl Studio {
                     || ctx.input(|i| i.key_down(Key::Space))
                     || self.tool == Tool::Hand;
                 let action = if pan {
+                    self.fit = false;
                     Action::Pan(self.pan)
                 } else if !self.art.layer().visible {
                     self.message = "Show the active layer before editing".into();
@@ -583,12 +667,23 @@ impl Studio {
     fn canvas(&mut self, ui: &mut Ui) {
         let view = ui.max_rect();
         let resp = ui.allocate_rect(view, Sense::click_and_drag());
-        let hover = resp.hovered();
+        let hover = resp.hovered()
+            && !(self.windowed.is_some()
+                && ui
+                    .ctx()
+                    .pointer_hover_pos()
+                    .is_some_and(|p| interface::exit_rect(view).contains(p)));
         let page = self.pointer(ui, view, hover);
         let painter = ui.painter();
         let visible = page.intersect(view);
         if visible.is_positive() {
-            painter.rect_filled(page.translate(vec2(0., 5.)).expand(2.), 1., Color32::BLACK);
+            for i in 1..=12 {
+                painter.rect_filled(
+                    page.translate(vec2(0., 3.)).expand(i as f32),
+                    i as u8,
+                    Color32::from_black_alpha(7),
+                );
+            }
             let [r, g, b] = self.art.background;
             painter.rect_filled(
                 page,
@@ -668,10 +763,7 @@ impl Studio {
                         .iter()
                         .map(|p| screen(pos2(p[0] as f32, p[1] as f32)))
                         .collect();
-                    painter.add(eg::Shape::closed_line(
-                        points,
-                        Stroke::new(1.5_f32, Color32::from_rgb(18, 166, 145)),
-                    ));
+                    painter.add(eg::Shape::closed_line(points, Stroke::new(1.5_f32, ACCENT)));
                 }
                 _ => {}
             }
@@ -686,11 +778,11 @@ impl Studio {
             );
             painter.extend(eg::Shape::dashed_line(
                 &[r.min, r.right_top(), r.max, r.left_bottom(), r.min],
-                Stroke::new(1.5_f32, MINT),
+                Stroke::new(1.5_f32, ACCENT),
                 5.,
                 4.,
             ));
-            painter.rect_filled(Rect::from_center_size(r.max, Vec2::splat(10.)), 2., MINT);
+            painter.rect_filled(Rect::from_center_size(r.max, Vec2::splat(10.)), 2., ACCENT);
         }
         if hover {
             let hand = self.tool == Tool::Hand || ui.input(|i| i.key_down(Key::Space));
@@ -710,274 +802,6 @@ impl Studio {
             }
         }
     }
-
-    fn top(&mut self, ui: &mut Ui) {
-        ui.horizontal_centered(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(32., 28.), Sense::hover());
-            for (x, y) in [(0., 8.), (9., 3.), (18., 0.)] {
-                ui.painter().line_segment(
-                    [r.min + vec2(x, 23.), r.min + vec2(x + 10., y)],
-                    Stroke::new(4.0_f32, MINT),
-                );
-            }
-            ui.label(
-                RichText::new("Weistos")
-                    .size(21.)
-                    .strong()
-                    .color(Color32::WHITE),
-            );
-            ui.add_space(16.);
-            if ui.button("New").clicked() {
-                self.dimensions = Some((CanvasDialog::New, self.art.size))
-            }
-            if ui.button("Open").clicked() {
-                self.open()
-            }
-            if ui
-                .button("Save")
-                .on_hover_text("Save project   Ctrl+S\nSave as   Ctrl+Shift+S")
-                .clicked()
-            {
-                self.save("weistos", false)
-            }
-            ui.separator();
-            if ui
-                .add_enabled(!self.undo.is_empty(), Button::new("Undo"))
-                .clicked()
-            {
-                self.history(false)
-            }
-            if ui
-                .add_enabled(!self.redo.is_empty(), Button::new("Redo"))
-                .clicked()
-            {
-                self.history(true)
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.menu_button(RichText::new("Export").color(MINT).strong(), |ui| {
-                    for (label, ext) in [("PNG image", "png"), ("SVG vector", "svg")] {
-                        if ui.button(label).clicked() {
-                            ui.close_menu();
-                            self.save(ext, true);
-                        }
-                    }
-                });
-                ui.add_space(16.);
-                let name = self
-                    .path
-                    .as_ref()
-                    .and_then(|p| p.file_stem())
-                    .and_then(|v| v.to_str())
-                    .unwrap_or("Untitled");
-                ui.add(
-                    Label::new(format!("{}{}", name, if self.dirty { " *" } else { "" }))
-                        .truncate(),
-                );
-            });
-        });
-    }
-    fn tools(&mut self, ui: &mut Ui) {
-        ui.add_space(12.);
-        for (t, name, k) in [
-            (Tool::Line, "Line", "L"),
-            (Tool::Color, "Color", "C"),
-            (Tool::Select, "Select", "S"),
-            (Tool::Hand, "Pan", "H"),
-        ] {
-            let (r, res) = ui.allocate_exact_size(vec2(62., 62.), Sense::click());
-            if res.clicked() {
-                self.choose(t)
-            }
-            let active = t == self.tool;
-            let col = if active { DARK } else { Color32::WHITE };
-            let paint = ui.painter();
-            if active || res.hovered() {
-                paint.rect_filled(r, 9., if active { MINT } else { Color32::from_gray(60) });
-            }
-            let c = r.center() - vec2(0., 8.);
-            let s = Stroke::new(2.0_f32, col);
-            match t {
-                Tool::Line => {
-                    let a = c + vec2(-10., 9.);
-                    let b = c + vec2(10., -9.);
-                    paint.line_segment([a, b], s);
-                    for p in [a, b] {
-                        paint.circle_filled(p, 3., col);
-                    }
-                }
-                Tool::Select => {
-                    let b = Rect::from_center_size(c, vec2(23., 18.));
-                    paint.extend(eg::Shape::dashed_line(
-                        &[b.min, b.right_top(), b.max, b.left_bottom(), b.min],
-                        s,
-                        4.,
-                        3.,
-                    ));
-                }
-                Tool::Color => {
-                    paint.circle_stroke(c, 11., s);
-                    paint.circle_filled(c + vec2(3., 3.), 6., col);
-                }
-                Tool::Hand => {
-                    for v in [Vec2::X, Vec2::Y, -Vec2::X, -Vec2::Y] {
-                        paint.arrow(c, v * 13., s);
-                    }
-                }
-            }
-            paint.text(
-                r.center() + vec2(0., 16.),
-                Align2::CENTER_CENTER,
-                name,
-                FontId::proportional(13.),
-                col,
-            );
-            res.on_hover_text(format!("{name}   {k}"));
-        }
-    }
-    fn panel(&mut self, ui: &mut Ui) {
-        let heading = |ui: &mut Ui, s: &str| {
-            ui.add_space(7.);
-            ui.label(RichText::new(s).strong().color(DIM).size(12.));
-        };
-        if !ui.input(|i| i.pointer.any_down()) {
-            self.editing_background = false;
-        }
-        let mut bg = self.art.background;
-        for (name, rgb) in [("Ink", &mut self.rgb), ("Background", &mut bg)] {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().interact_size = vec2(42., 28.);
-                ui.color_edit_button_srgb(rgb);
-                ui.label(name);
-                let [r, g, b] = *rgb;
-                ui.monospace(
-                    RichText::new(format!("#{r:02X}{g:02X}{b:02X}"))
-                        .small()
-                        .color(DIM),
-                );
-            });
-        }
-        if bg != self.art.background {
-            self.background(bg)
-        }
-        for row in [
-            [0x191c25, 0x535868, 0x97a1b3, 0xd3d9e2, 0xf4eee2, 0xffffff],
-            [0xe8435c, 0xfa8953, 0xffcf65, 0x63d099, 0x39baca, 0x487bf0],
-            [0x823750, 0xac6445, 0xffba98, 0x237966, 0x8255df, 0xf485b9],
-        ] {
-            ui.horizontal(|ui| {
-                for hex in row {
-                    let [_, r, g, b] = i32::to_be_bytes(hex);
-                    let (area, res) = ui.allocate_exact_size(Vec2::splat(27.), Sense::click());
-                    ui.painter()
-                        .rect_filled(area, 6., Color32::from_rgb(r, g, b));
-                    if res.hovered() || self.rgb == [r, g, b] {
-                        ui.painter().rect_stroke(
-                            area.expand(2.),
-                            7.,
-                            Stroke::new(1.5_f32, MINT),
-                            StrokeKind::Outside,
-                        );
-                    }
-                    if res.clicked() {
-                        self.rgb = [r, g, b]
-                    }
-                    if res.secondary_clicked() {
-                        self.background([r, g, b])
-                    }
-                    res.on_hover_text("Left click for ink, right click for background");
-                }
-            });
-        }
-        heading(ui, "LINE WEIGHT");
-        ui.horizontal(|ui| {
-            ui.spacing_mut().slider_width = 115.;
-            ui.add(
-                Slider::new(&mut self.width, 0.25..=512.)
-                    .logarithmic(true)
-                    .suffix(" px")
-                    .max_decimals(2),
-            );
-        });
-        ui.horizontal(|ui| {
-            for n in [1, 3, 6, 12, 24] {
-                if ui
-                    .add_sized(
-                        [33., 25.],
-                        Button::new(n.to_string()).selected(self.width == n as f64),
-                    )
-                    .clicked()
-                {
-                    self.width = n as f64
-                }
-            }
-        });
-        ui.add_space(5.);
-        ui.separator();
-        heading(ui, "LAYERS");
-        let i = self.art.active;
-        let count = self.art.layers.len();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().button_padding.x = 6.;
-            if ui.button("+ Add").clicked() {
-                self.cancel();
-                self.checkpoint();
-                let mut n = count + 1;
-                while self
-                    .art
-                    .layers
-                    .iter()
-                    .any(|l| l.name == format!("Layer {n}"))
-                {
-                    n += 1;
-                }
-                self.art.layers.insert(i + 1, Layer::new(n));
-                self.art.active = i + 1;
-            }
-            for (up, label, ok) in [(true, "Up", i + 1 < count), (false, "Down", i > 0)] {
-                if ui.add_enabled(ok, Button::new(label)).clicked() {
-                    let j = if up { i + 1 } else { i - 1 };
-                    self.cancel();
-                    self.checkpoint();
-                    self.art.layers.swap(i, j);
-                    self.art.active = j;
-                }
-            }
-            if ui.add_enabled(count > 1, Button::new("Delete")).clicked() {
-                self.cancel();
-                self.checkpoint();
-                self.art.layers.remove(i);
-                self.art.active = i.min(count - 2);
-            }
-        });
-        ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for j in (0..self.art.layers.len()).rev() {
-                    let layer = &self.art.layers[j];
-                    let mut visible = layer.visible;
-                    let name = layer.name.clone();
-                    let mut selected = false;
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut visible, "").on_hover_text("Show layer");
-                        selected = ui
-                            .add_sized(
-                                [159., 32.],
-                                Button::new(name).selected(self.art.active == j),
-                            )
-                            .clicked();
-                    });
-                    if selected {
-                        self.cancel();
-                        self.art.active = j
-                    }
-                    if visible != self.art.layers[j].visible {
-                        self.cancel();
-                        self.checkpoint();
-                        self.art.layers[j].visible = visible;
-                    }
-                }
-            });
-    }
 }
 impl eframe::App for Studio {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
@@ -989,46 +813,11 @@ impl eframe::App for Studio {
             }
         }
         self.keys(ctx);
-        let frame = eg::Frame::new()
-            .fill(PANEL)
-            .inner_margin(Margin::symmetric(12, 6));
-        TopBottomPanel::top("top")
-            .exact_height(56.)
-            .frame(frame)
-            .show(ctx, |ui| self.top(ui));
-        TopBottomPanel::bottom("status").exact_height(40.).frame(frame).show(ctx,|ui|{
-            ui.horizontal_centered(|ui|{
-                let [w,h]=self.art.size;
-                if ui.button(format!("Resize  {w} x {h}")).on_hover_text("Canvas size   Ctrl+E").clicked(){
-                    self.dimensions=Some((CanvasDialog::Resize,self.art.size));
-                }
-                if ui.button("Fit").clicked(){self.fit=true}
-                if ui.button(format!("{:.0}%",self.zoom*100.)).on_hover_text("Reset to 100%").clicked(){self.pan=Vec2::ZERO;self.zoom=1.;self.fit=false}
-                ui.checkbox(&mut self.grid,"Checkerboard");
-                ui.separator();
-                let hint=match self.tool{
-                    Tool::Line=>"Left draws   /   Right erases   /   Alt + wheel: weight   /   Ctrl + wheel: zoom   /   Shift: snap",
-                    Tool::Color=>"Click inside a closed outline to fill, or drag a lasso to shade just part of it.",
-                    Tool::Select=>"Drag a box, then move it or drag its corner.   Ctrl+C / X / V   Delete   Esc",
-                    Tool::Hand=>"Drag to pan   /   Hold Space in any tool   /   Ctrl + wheel to zoom",
-                };
-                if self.message.is_empty(){ui.add(Label::new(RichText::new(hint).color(DIM)).truncate());}
-                else if ui.add(Label::new(RichText::new(&self.message).color(MINT)).truncate().sense(Sense::click())).clicked(){self.message.clear()}
-            });
-        });
-        SidePanel::left("tools")
-            .exact_width(82.)
-            .resizable(false)
-            .frame(frame.inner_margin(10))
-            .show(ctx, |ui| self.tools(ui));
-        SidePanel::right("panel")
-            .exact_width(228.)
-            .resizable(false)
-            .frame(frame.inner_margin(16))
-            .show(ctx, |ui| self.panel(ui));
-        CentralPanel::default()
-            .frame(eg::Frame::new().fill(DARK))
-            .show(ctx, |ui| self.canvas(ui));
+        self.workspace(ctx);
+        if self.redraws > 0 {
+            self.redraws -= 1;
+            ctx.request_repaint_after(std::time::Duration::from_millis(32));
+        }
         if let Some((mode, mut size)) = self.dimensions {
             let mut keep = true;
             let resize = mode == CanvasDialog::Resize;

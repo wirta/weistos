@@ -46,7 +46,7 @@ $index = foreach ($pkg in $metadata.packages) {
     if ($files) {
         New-Item -ItemType Directory -Path $dest | Out-Null
         $files | Copy-Item -Destination $dest
-    } elseif ($pkg.license -notmatch 'Apache-2\.0' -and $pkg.name -notin 'clipboard-win','i_key_sort') {
+    } elseif ($pkg.license -notmatch 'Apache-2\.0' -and $pkg.name -notin 'clipboard-win','i_key_sort','hexf-parse') {
         throw "Review missing license for $id"
     }
     if ($pkg.name -eq 'epaint_default_fonts') {
@@ -57,6 +57,7 @@ $index | Set-Content -Encoding UTF8 (Join-Path $licenses 'dependencies.txt')
 # The root LICENSE contains Apache 2.0. These crates omit license texts from the registry.
 Invoke-WebRequest -UseBasicParsing https://www.boost.org/LICENSE_1_0.txt -OutFile "$licenses\clipboard-win-BSL.txt"
 Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/iShape-Rust/iKeySort/main/LICENSE -OutFile "$licenses\i_key_sort-MIT.txt"
+Invoke-WebRequest -UseBasicParsing https://creativecommons.org/publicdomain/zero/1.0/legalcode.txt -OutFile "$licenses\hexf-parse-CC0.txt"
 # Some crates timestamp their license files before the ZIP epoch.
 Get-ChildItem -LiteralPath $licenses -Recurse -File | Where-Object { $_.LastWriteTime.Year -lt 1980 } |
     ForEach-Object { $_.LastWriteTime = [datetime]::new(1980,1,2) }

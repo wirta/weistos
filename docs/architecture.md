@@ -15,7 +15,7 @@ Geometry nests as `Shapes -> Shape -> ring -> [f64; 2]`. A shape's first ring is
 
 ## From input to a committed edit
 
-1. `Studio::update` handles keyboard commands and panels, then calls `canvas`. The canvas gets its rectangle from the remaining UI space.
+1. `Studio::update` handles keyboard commands and calls `workspace` in [src/interface.rs](../src/interface.rs). The rail stays visible when the inspector collapses. The inset surface reserves a header and footer and clips `canvas` to the drawing area. Fit follows window and sidebar changes until the user pans or zooms manually.
 2. `pointer` converts screen points into document coordinates with `(position - page.min) / zoom`. Pan is in screen points. Weight and stored vertices are in canvas pixels. Only rasterization needs display pixel density.
 3. A press creates a `Drag`. Its `Action` holds gesture-specific data. The button decides whether the edit adds or subtracts. Pointer movement updates the preview. For Color, the enclosed region is computed once at press.
 4. `canvas` previews edits by applying the drag to a document clone. On release `finish` calls the same `apply` function, checkpoints the old document and installs the result. Box selection and pan have no document history. Esc discards a preview.
@@ -32,6 +32,8 @@ When adding a tool, connect its toolbar entry, shortcut, status hint, press and 
 - Canvas resize changes dimensions only. Geometry beyond the edge remains stored. Re-expanding reveals it again.
 
 ## Files and rendering
+
+`Studio::toggle_fullscreen` saves the editor camera and maximized state in `WindowedView`. Clear maximization before requesting fullscreen on Windows so the client area includes the taskbar region. The fullscreen branch of `workspace` renders only the edge-to-edge canvas and the exit control. The control's hit area is excluded from drawing. Windows prefers wgpu's DirectX 12 backend because other backends left stale window-sized frames on the test display. Verify the bottom row and exit action from both restored and maximized windows, including repeated transitions.
 
 `.weistos` contains JSON serialized by serde. `Art::valid` checks dimensions (1 through 8192 per axis), active index and geometry before opening. Missing background defaults to white. Keep file replacement and unsaved-change prompts in `Studio`.
 

@@ -133,6 +133,164 @@ fn move_only_selected_portion_and_undo() {
     assert_eq!(pixel(&s.art, 40, 15), [0; 4]);
 }
 #[test]
+fn workspace_fits_compact_windows_and_preserves_manual_zoom() {
+    let ctx = Context::default();
+    interface::style(&ctx);
+    let mut studio = Studio::new();
+    let render = |s: &mut Studio, width: f32| {
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 600.))),
+                ..Default::default()
+            },
+            |ctx| s.workspace(ctx),
+        );
+        s.view.unwrap().1
+    };
+    let large = render(&mut studio, 1280.);
+    let small = render(&mut studio, 860.);
+    assert!(small.width() < large.width() && small.left() > 280. && small.right() < 860.);
+    studio.collapsed = true;
+    let expanded = render(&mut studio, 860.);
+    assert!(expanded.width() > small.width());
+    studio.fit = false;
+    studio.zoom = 1.5;
+    studio.collapsed = false;
+    render(&mut studio, 860.);
+    assert_eq!(studio.zoom, 1.5);
+}
+
+#[test]
+fn window_controls_and_canvas_fit_are_independent() {
+    let ctx = Context::default();
+    interface::style(&ctx);
+    let mut studio = Studio::new();
+    studio.fit = false;
+    let mut time = 0.;
+    let mut frame = |events: Vec<Event>| {
+        // Leave distinct gestures outside egui's global triple-click interval.
+        time += if events.is_empty() { 1.0 } else { 0.05 };
+        let output = ctx.run(
+            RawInput {
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 840.))),
+                events,
+                ..Default::default()
+            },
+            |ctx| studio.workspace(ctx),
+        );
+        (
+            output.viewport_output[&ViewportId::ROOT].commands.clone(),
+            studio.fit,
+        )
+    };
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(vec![]);
+    let full = pos2(1248., 813.);
+    frame(vec![Event::PointerMoved(full), button(full, true)]);
+    let (commands, fit) = frame(vec![button(full, false)]);
+    assert!(fit);
+    assert!(commands.contains(&ViewportCommand::Fullscreen(true)));
+    frame(vec![]);
+    let exit = pos2(1250., 810.);
+    frame(vec![Event::PointerMoved(exit), button(exit, true)]);
+    let (commands, fit) = frame(vec![button(exit, false)]);
+    assert!(commands.contains(&ViewportCommand::Fullscreen(false)));
+    assert!(!fit);
+    frame(vec![]);
+    let fit_button = pos2(402., 813.);
+    frame(vec![
+        Event::PointerMoved(fit_button),
+        button(fit_button, true),
+    ]);
+    let (commands, fit) = frame(vec![button(fit_button, false)]);
+    assert!(fit);
+    assert!(!commands.contains(&ViewportCommand::Fullscreen(true)));
+    frame(vec![]);
+    let header = pos2(490., 31.);
+    frame(vec![Event::PointerMoved(header), button(header, true)]);
+    frame(vec![button(header, false)]);
+    frame(vec![button(header, true)]);
+    let (commands, _) = frame(vec![button(header, false)]);
+    assert!(commands.contains(&ViewportCommand::Maximized(true)));
+    frame(vec![Event::PointerMoved(header), button(header, true)]);
+    let (commands, _) = frame(vec![Event::PointerMoved(header + vec2(30., 25.))]);
+    assert!(commands.contains(&ViewportCommand::StartDrag));
+    frame(vec![button(header, false)]);
+    let edge = pos2(1279., 839.);
+    let (commands, _) = frame(vec![Event::PointerMoved(edge), button(edge, true)]);
+    assert!(commands.contains(&ViewportCommand::BeginResize(
+        eg::viewport::ResizeDirection::SouthEast
+    )));
+}
+
+#[test]
+fn fullscreen_fills_the_frame_and_escape_restores_the_editor() {
+    let ctx = Context::default();
+    let mut studio = Studio::new();
+    studio.fit = false;
+    studio.zoom = 1.75;
+    studio.pan = vec2(23., -14.);
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(800., 600.));
+    let mut input = RawInput {
+        screen_rect: Some(screen),
+        ..Default::default()
+    };
+    input
+        .viewports
+        .get_mut(&ViewportId::ROOT)
+        .unwrap()
+        .maximized = Some(true);
+    let output = ctx.run(input, |ctx| {
+        studio.toggle_fullscreen(ctx);
+        studio.workspace(ctx);
+    });
+    let commands = &output.viewport_output[&ViewportId::ROOT].commands;
+    assert!(commands.windows(2).any(|p| p
+        == [
+            ViewportCommand::Maximized(false),
+            ViewportCommand::Fullscreen(true)
+        ]));
+    assert_eq!(studio.view.unwrap().1, screen);
+    studio.selection = Some(screen);
+    studio.drag = Some(Drag {
+        start: Pos2::ZERO,
+        end: pos2(20., 20.),
+        action: Action::Line,
+        right: false,
+    });
+    let output = ctx.run(
+        RawInput {
+            events: vec![Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+        |ctx| studio.keys(ctx),
+    );
+    let commands = &output.viewport_output[&ViewportId::ROOT].commands;
+    assert!(commands.windows(2).any(|p| p
+        == [
+            ViewportCommand::Fullscreen(false),
+            ViewportCommand::Maximized(true)
+        ]));
+    assert!(studio.windowed.is_none() && studio.drag.is_none() && studio.selection.is_none());
+    assert!(studio.art.layer().marks.is_empty());
+    assert!(!studio.fit);
+    assert_eq!(studio.zoom, 1.75);
+    assert_eq!(studio.pan, vec2(23., -14.));
+}
+
+#[test]
 fn canvas_pointer_preview_commit_and_erase() {
     let mut s = Studio::new();
     s.art = Art::new([100, 100]);
